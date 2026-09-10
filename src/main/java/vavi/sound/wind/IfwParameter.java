@@ -6,8 +6,6 @@
 
 package vavi.sound.wind;
 
-import java.util.Locale;
-
 
 /**
  * IfwParameter. one slot of an IFW program.
@@ -298,7 +296,7 @@ public enum IfwParameter {
 
     /** */
     public float clamp(float value) {
-        return Math.min(max, Math.max(min, value));
+        return Math.clamp(value, min, max);
     }
 
     /**
@@ -319,9 +317,9 @@ public enum IfwParameter {
     public String format(float value) {
         if (choiceType != null) {
             Labeled[] constants = choiceType.getEnumConstants();
-            return constants[Math.min(constants.length - 1, Math.max(0, Math.round(value)))].label();
+            return constants[Math.clamp(Math.round(value), 0, constants.length - 1)].label();
         }
-        return String.format(Locale.ROOT, "%.2f", value);
+        return "%.2f".formatted(value);
     }
 
     /** the parameter written under the given name, or null when the name is unknown */

@@ -65,7 +65,7 @@ public class Phaser {
      */
     public void set(boolean enabled, float stages, float frequency, float resonance, float mix) {
         this.enabled = enabled;
-        this.stages = Math.min(MAX_STAGES, Math.max(1, Math.round(stages)));
+        this.stages = Math.clamp(Math.round(stages), 1, MAX_STAGES);
         float f = clamp(frequency / 10, 0, 1);
         this.coefficient = 1 - f * f * f * f;
         this.resonance = clamp(resonance / 10, -1, 1);

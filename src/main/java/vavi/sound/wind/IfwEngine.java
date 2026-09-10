@@ -150,7 +150,7 @@ public class IfwEngine {
         String property = System.getProperty("vavi.sound.wind.oversample");
         if (property != null) {
             try {
-                return Math.max(1, Math.min(8, Integer.parseInt(property)));
+                return Math.clamp(Integer.parseInt(property), 1, 8);
             } catch (NumberFormatException e) {
                 // the plug-in's own rule, below
             }
@@ -469,7 +469,7 @@ public class IfwEngine {
 
     /** the breath controller, 0 .. 1 */
     public void setBreath(float breath) {
-        this.breathTarget = Math.max(0, Math.min(1, breath));
+        this.breathTarget = Math.clamp(breath, 0, 1);
         this.breathReceived = true;
     }
 
@@ -496,7 +496,7 @@ public class IfwEngine {
 
     /** the pitch bend wheel, -1 .. 1 */
     public void setPitchBend(float bend) {
-        this.bendTarget = Math.max(-1, Math.min(1, bend));
+        this.bendTarget = Math.clamp(bend, -1, 1);
     }
 
     /** MIDI CC 65, honoured only while {@code Glide MIDI Enabled} is on */

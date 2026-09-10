@@ -142,7 +142,7 @@ public class Envelope {
             case 3 -> release;
             default -> 0;
         };
-        float x = Math.max(0, Math.min(10, (knob - rate) * 10));
+        float x = Math.clamp((knob - rate) * 10, 0, 10);
         return stage == 0 ? attackSeconds(x) : decaySeconds(x);
     }
 

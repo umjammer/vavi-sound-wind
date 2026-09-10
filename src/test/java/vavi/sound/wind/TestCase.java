@@ -175,35 +175,38 @@ Debug.println("done");
         }
         @Override
         public void send(MidiMessage message, long timeStamp) {
-            if (message instanceof ShortMessage shortMessage) {
-                int channel = shortMessage.getChannel();
-                int command = shortMessage.getCommand();
-                int data1 = shortMessage.getData1();
-                int data2 = shortMessage.getData2();
-Debug.printf("short: command: %02x, channel: %d, data1: %d, data2: %d", command, channel, data1, data2);
-                switch (command) {
-                    case ShortMessage.NOTE_OFF:
-                        break;
-                    case ShortMessage.NOTE_ON:
-                        break;
-                    case ShortMessage.POLY_PRESSURE:
-                        break;
-                    case ShortMessage.CONTROL_CHANGE:
-                        break;
-                    case ShortMessage.PROGRAM_CHANGE:
-                        break;
-                    case ShortMessage.CHANNEL_PRESSURE:
-                        break;
-                    case ShortMessage.PITCH_BEND:
-                        break;
+            switch (message) {
+                case ShortMessage shortMessage -> {
+                    int channel = shortMessage.getChannel();
+                    int command = shortMessage.getCommand();
+                    int data1 = shortMessage.getData1();
+                    int data2 = shortMessage.getData2();
+                    Debug.printf("short: command: %02x, channel: %d, data1: %d, data2: %d", command, channel, data1, data2);
+                    switch (command) {
+                        case ShortMessage.NOTE_OFF:
+                            break;
+                        case ShortMessage.NOTE_ON:
+                            break;
+                        case ShortMessage.POLY_PRESSURE:
+                            break;
+                        case ShortMessage.CONTROL_CHANGE:
+                            break;
+                        case ShortMessage.PROGRAM_CHANGE:
+                            break;
+                        case ShortMessage.CHANNEL_PRESSURE:
+                            break;
+                        case ShortMessage.PITCH_BEND:
+                            break;
+                    }
                 }
-            } else if (message instanceof SysexMessage sysexMessage) {
-                byte[] data = sysexMessage.getData();
-Debug.println("sysex: %02X\n%s".formatted(sysexMessage.getStatus(), StringUtil.getDump(data, 32)));
-            } else if (message instanceof MetaMessage metaMessage) {
-Debug.println("meta: %02x".formatted(metaMessage.getType()));
-            } else {
-                assert false;
+                case SysexMessage sysexMessage -> {
+                    byte[] data = sysexMessage.getData();
+                    Debug.println("sysex: %02X\n%s".formatted(sysexMessage.getStatus(), StringUtil.getDump(data, 32)));
+                }
+                case MetaMessage metaMessage -> Debug.println("meta: %02x".formatted(metaMessage.getType()));
+                default -> {
+                    assert false;
+                }
             }
 
             receiver.send(message, timeStamp);

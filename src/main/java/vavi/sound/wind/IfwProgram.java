@@ -135,7 +135,7 @@ public class IfwProgram {
     /** the constant a selector parameter currently points at */
     public <E extends Enum<E> & Labeled> E choice(IfwParameter parameter, Class<E> type) {
         E[] constants = type.getEnumConstants();
-        return constants[Math.min(constants.length - 1, Math.max(0, Math.round(get(parameter))))];
+        return constants[Math.clamp(Math.round(get(parameter)), 0, constants.length - 1)];
     }
 
     /** */
