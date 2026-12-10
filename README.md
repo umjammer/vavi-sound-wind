@@ -5,7 +5,7 @@
 
 # vavi-sound-wind
 
-<img alt="logo" src="src/test/resources/duke_ewi.png" width="160" />
+<img alt="logo" src="src/test/resources/duke_ewi.png" width="180" />
 
 a wind controller synthesizer, as a java midi spi
 
@@ -203,6 +203,10 @@ from older versions that stop partway through the 200 slot table.
  - when idea uses graalvm, junit test runner becomes different from when openjdk.
    so volume mixer controller like `BackGroundMusic.app` setting for `JUnitStarter` doesn't work. 
 
+### EWI
+
+- https://github.com/corvett21/EWI-Configuration
+
 ## TODO
 
  * ~~read the tone files IFW writes~~
@@ -215,6 +219,8 @@ from older versions that stop partway through the 200 slot table.
    approximations of them
  * a GUI for the panel
  * ~~connect midi output to au~~ ... [vavi-sound-sandbox](https://github.com/umjammer/vavi-sound-sandbox)
+ * when breath strongly, filter works?
+ * applicationize
 
 ---
 
