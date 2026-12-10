@@ -531,6 +531,9 @@ logger.log(Level.INFO, e.getMessage(), e);
         private final int[] polyPressure = new int[128];
         private int pressure;
         private int pitchBend = 8192;
+        private int breathMsb;
+        private int breathLsb;
+        private boolean breathLsbReceived;
         private final int[] control = new int[128];
 
         /** */
@@ -637,7 +640,17 @@ logger.log(Level.INFO, e.getMessage(), e);
             switch (controller) {
                 case 0 -> bank = (value << 7) + (bank & 0x7f);
                 case 32 -> bank = (bank & 0x3f80) + value;
-                case IfwEngine.BREATH_CONTROLLER -> engine.setBreath(value / 127f);
+                case IfwEngine.BREATH_CONTROLLER -> {
+                    breathMsb = value;
+                    engine.setBreath(breathLsbReceived
+                            ? ((breathMsb << 7) | breathLsb) / 16383f
+                            : breathMsb / 127f);
+                }
+                case IfwEngine.BREATH_CONTROLLER_LSB -> {
+                    breathLsb = value;
+                    breathLsbReceived = true;
+                    engine.setBreath(((breathMsb << 7) | breathLsb) / 16383f);
+                }
                 case 5 -> engine.setPortamentoTime(value / 127f);
                 case 65 -> engine.setPortamento(value >= 64);
                 case 120 -> engine.allSoundOff();
@@ -699,6 +712,9 @@ logger.log(Level.DEBUG, "select[%d]: %d: %s".formatted(channel, program, tone.ge
             control[11] = 127;
             control[10] = 64;
             pitchBend = 8192;
+            breathMsb = 0;
+            breathLsb = 0;
+            breathLsbReceived = false;
             engine.setPitchBend(0);
             engine.setPortamentoTime(-1);
             engine.setPortamento(true);

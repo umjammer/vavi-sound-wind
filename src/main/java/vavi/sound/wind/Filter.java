@@ -38,10 +38,13 @@ public class Filter {
     public static final float MAX_CUTOFF = 172;
 
     /** what the resonance knob is worth before the mode's own limit is put on it */
-    private static final float RESONANCE_SCALE = 6.18889f;
+    private static final float RESONANCE_SCALE = 6.1905f;
 
     /** */
     private final float sampleRate;
+
+    /** */
+    private final float outerSampleRate;
 
     /** the four sections, as they stood a sample ago and as they saturate */
     private float y1, y2, y3, y4;
@@ -61,7 +64,13 @@ public class Filter {
 
     /** */
     public Filter(float sampleRate) {
-        this.sampleRate = sampleRate;
+        this(sampleRate, 1);
+    }
+
+    /** */
+    public Filter(float outerSampleRate, int oversample) {
+        this.outerSampleRate = outerSampleRate;
+        this.sampleRate = outerSampleRate * oversample;
     }
 
     /** */
@@ -81,7 +90,7 @@ public class Filter {
 
         float hz = WaveBank.frequency(clamp(cutoff, MIN_CUTOFF, MAX_CUTOFF) - 24);
         // the ladder is written against how far up to nyquist the cutoff is, not against hertz
-        float w = Math.min(1, Math.min(hz, sampleRate / 2 - 1) * 2 / sampleRate);
+        float w = Math.min(1, Math.min(hz, outerSampleRate / 2 - 1) * 2 / sampleRate);
         this.g = (float) -Math.expm1(-Math.PI * w * ((1.8730 * w + .4955) * w * w - .6490 * w + .9988));
         float compensation = .9968f + 1.8409f * w - 3.9364f * w * w;
 

@@ -80,6 +80,9 @@ public class IfwEngine {
     /** MIDI CC 2, what a wind controller blows into */
     public static final int BREATH_CONTROLLER = 2;
 
+    /** MIDI CC 34, the fine (LSB) half of a 14 bit breath controller */
+    public static final int BREATH_CONTROLLER_LSB = 34;
+
     /** what one oscillator is worth on a bus, there being four of them */
     private static final float OSC_SCALE = .25f;
 
@@ -173,8 +176,12 @@ public class IfwEngine {
     // everything the program chooses rather than dials, resolved once per program change
 
     private final boolean[] oscSync = new boolean[4], oscOut1 = new boolean[4], oscOut2 = new boolean[4];
+    /** which oscillator each synced oscillator follows, -1 for the hidden base pitch master */
+    private final int[] oscSyncMaster = new int[4];
     /** whether anything at all reads an oscillator, so that a silent one costs nothing */
     private final boolean[] oscUsed = new boolean[4];
+    /** phase increment of each oscillator during one oversampled step */
+    private final float[] oscInc = new float[4];
     private final Waveform[] oscWaveform = new Waveform[4];
     /** the semi and tune knobs in semitones */
     private final float[] oscDetune = new float[4];
@@ -198,7 +205,14 @@ public class IfwEngine {
     private final ToneControl toneControl;
     private final Decimator decimator1, decimator2;
 
-    private final Smoother breathSmoother, bendSmoother, glideSmoother, gateSmoother;
+    private final Smoother breathSmoother, bendSmoother, glideSmoother, gateSmoother, velocitySmoother;
+
+    /** how long the engine keeps rendering after the envelopes settle, for delay and filter tails */
+    private final int tailSamples;
+    private int tailRemaining;
+
+    /** phase of the hidden master sync oscillator, running at the base pitch */
+    private float syncMasterPhase;
 
     /** the levels of the four envelopes this sample */
     private final float[] egLevels = new float[4];
@@ -261,8 +275,8 @@ public class IfwEngine {
         for (int i = 0; i < 2; i++) {
             lfos[i] = new Lfo(sampleRate);
         }
-        filter1 = new Filter(inner);
-        filter2 = new Filter(inner);
+        filter1 = new Filter(sampleRate, oversample);
+        filter2 = new Filter(sampleRate, oversample);
         filter3 = new Phaser();
         exciter = new Exciter();
         enhancer = new Enhancer(sampleRate);
@@ -273,6 +287,9 @@ public class IfwEngine {
         bendSmoother = new Smoother(sampleRate);
         glideSmoother = new Smoother(sampleRate);
         gateSmoother = new Smoother(sampleRate);
+        velocitySmoother = new Smoother(sampleRate);
+        velocitySmoother.setTime(5);
+        tailSamples = (int) (sampleRate * .2f) + 1;
         apply(program);
     }
 
@@ -329,10 +346,23 @@ public class IfwEngine {
             modDestination[i] = program.choice(IfwParameter.valueOf("Mod" + n + "Destination"), ModDestination.class);
         }
 
+        // each synced oscillator follows the nearest preceding unsynced one, or the hidden master
+        int master = -1;
         for (int i = 0; i < 4; i++) {
-            oscUsed[i] = oscOut1[i] || oscOut2[i] || i == 0 && anySync();
+            oscSyncMaster[i] = master;
+            if (!oscSync[i]) {
+                master = i;
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            oscUsed[i] = oscOut1[i] || oscOut2[i];
             for (int slot = 0; slot < 8 && !oscUsed[i]; slot++) {
                 oscUsed[i] |= reads(modSource1[slot], i) || reads(modSource2[slot], i);
+            }
+        }
+        for (int i = 3; i >= 0; i--) {
+            if (oscUsed[i] && oscSync[i] && oscSyncMaster[i] >= 0) {
+                oscUsed[oscSyncMaster[i]] = true;
             }
         }
 
@@ -422,7 +452,10 @@ public class IfwEngine {
     public void allSoundOff() {
         heldNotes.clear();
         noteHeld = false;
+        tailRemaining = 0;
+        syncMasterPhase = 0;
         gateSmoother.reset(0);
+        velocitySmoother.reset(0);
         for (Envelope envelope : envelopes) {
             envelope.reset();
         }
@@ -444,11 +477,11 @@ public class IfwEngine {
         this.note = note;
         this.velocity = velocity;
         this.noteHeld = true;
+        this.tailRemaining = tailSamples;
         this.glideTarget = note;
 
-        if (!legato || !glides()) {
+        if (!legato || !glides(glideSmoother.value())) {
             glideCurrent = note;
-            glideSmoother.reset(note);
         }
         glideDistance = Math.abs(glideTarget - glideCurrent);
         if (!breathReceived) {
@@ -521,23 +554,30 @@ public class IfwEngine {
 
     /** whether the engine still has anything to render */
     public boolean isActive() {
-        if (noteHeld || gateSmoother.value() > 1e-4f) {
+        if (noteHeld || gateSmoother.value() > 1e-4f || tailRemaining > 0) {
             return true;
         }
+        return !allEnvelopesIdle();
+    }
+
+    /** whether all four envelopes have finished their release */
+    private boolean allEnvelopesIdle() {
         for (Envelope envelope : envelopes) {
             if (!envelope.isIdle()) {
-                return true;
+                return false;
             }
         }
-        return false;
+        return true;
     }
 
     /** Adds one block of stereo audio to the buffers. */
     public void render(float[] left, float[] right, int offset, int length) {
+        float level = knob(MasterLevel) / 10;
+        float gain = level * level;
         for (int i = 0; i < length; i++) {
             enhancer.process(renderMono(), stereo);
-            left[offset + i] += stereo[0];
-            right[offset + i] += stereo[1];
+            left[offset + i] += stereo[0] * gain;
+            right[offset + i] += stereo[1] * gain;
         }
     }
 
@@ -545,10 +585,14 @@ public class IfwEngine {
     private float renderMono() {
         float breath = breathSmoother.process(breathTarget);
         float bend = bendSmoother.process(bendTarget);
+        float smoothPortamento = glideSmoother.process(Math.max(0, portamentoTime));
+        float smoothVelocity = velocitySmoother.process(velocity / 127f);
         // the gate has one time for opening and another for closing, so it is set as it turns
         gateSmoother.setTime(knob(noteHeld ? GateOpenSmoothTime : GateCloseSmoothTime));
         float gate = gateSmoother.process(noteHeld ? 1 : 0);
-        float pitch = glideSmoother.process(glide());
+        float pitch = glide(smoothPortamento);
+        float basePitch = pitch + knob(Transpose) + knob(MasterTune) / 100
+                + bend * knob(PitchBendRange);
 
         for (int i = 0; i < 4; i++) {
             egLevels[i] = envelopes[i].process(mod[EG_RATE[i]]);
@@ -556,13 +600,17 @@ public class IfwEngine {
         for (Lfo lfo : lfos) {
             lfo.process();
         }
-        modulate(breath, bend, gate);
+        modulate(breath, bend, gate, basePitch, smoothPortamento, smoothVelocity);
 
-        float note = pitch + knob(Transpose) + knob(MasterTune) / 100
-                + bend * knob(PitchBendRange) + mod[ModDestination.OscMasterPitch.ordinal()];
+        float note = basePitch + mod[ModDestination.OscMasterPitch.ordinal()];
         float masterWidth = mod[ModDestination.OscMasterPwmWidth.ordinal()];
 
-        updateFilters(pitch, breath, gate);
+        updateFilters(basePitch, breath, gate);
+
+        float innerRate = sampleRate * oversample;
+        float syncPitch = clamp(basePitch, 0, Filter.MAX_CUTOFF);
+        int syncIndex = (int) syncPitch;
+        float syncInc = WaveBank.frequency(syncIndex) * WaveBank.fine(syncPitch - syncIndex) / innerRate;
 
         float amp1In = 0, amp2In = 0;
         for (int step = 0; step < oversample; step++) {
@@ -572,28 +620,46 @@ public class IfwEngine {
                     continue;
                 }
                 IfwParameter[] o = OSC[i];
-                float n = clamp(note + oscDetune[i] + mod[OSC_PITCH[i]], 0, WaveBank.NOTES - 1);
+                float n = clamp(note + oscDetune[i] + mod[OSC_PITCH[i]], 0, Filter.MAX_CUTOFF);
                 int index = (int) n;
-                float increment = WaveBank.frequency(index) * WaveBank.fine(n - index) / (sampleRate * oversample);
+                float increment = WaveBank.frequency(index) * WaveBank.fine(n - index) / innerRate;
+                oscInc[i] = increment;
 
-                float loFi = i == 3 ? knob(o[WIDTH]) / 10 : 0;
-                float width = (knob(o[WIDTH]) + masterWidth * 10 + mod[OSC_PWM_PHASE[i]] * 10) / 10;
+                float loFi = i == 3 ? knob(o[WIDTH]) / 10 + mod[OSC_PWM_PHASE[3]] : 0;
+                float width = knob(o[WIDTH]) / 10 + masterWidth + mod[OSC_PWM_PHASE[i]];
                 Oscillator oscillator = oscillators[i];
-                if (i > 0 && oscSync[i] && oscillators[0].phase() < increment) {
-                    oscillator.sync(0);
-                }
                 oscillator.process(index, increment, mod[OSC_FM[i]], width, oscWaveform[i], loFi,
                         external(oscWaveform[i]));
 
                 float sum = level(o[SAW], OSC_SAW_LEVEL[i]) * oscillator.saw()
                         + level(o[TRI], OSC_TRI_LEVEL[i]) * oscillator.wave()
                         + level(o[THIRD], OSC_THIRD_LEVEL[i]) * oscillator.pulse();
+                oscillator.setMixed(sum);
                 sum *= OSC_SCALE;
                 if (oscOut1[i]) {
                     out1 += sum;
                 }
                 if (oscOut2[i]) {
                     out2 += sum;
+                }
+            }
+
+            syncMasterPhase += syncInc;
+            boolean masterWrapped = syncMasterPhase >= 1;
+            if (masterWrapped) {
+                syncMasterPhase -= (int) syncMasterPhase;
+            }
+            float masterOvershoot = syncInc > 0 ? syncMasterPhase / syncInc : 0;
+
+            for (int i = 0; i < 4; i++) {
+                if (!oscUsed[i] || !oscSync[i]) {
+                    continue;
+                }
+                int m = oscSyncMaster[i];
+                boolean wrapped = m < 0 ? masterWrapped : oscillators[m].wrapped();
+                if (wrapped) {
+                    float overshoot = m < 0 ? masterOvershoot : oscillators[m].overshoot();
+                    oscillators[i].sync(oscInc[i], overshoot);
                 }
             }
 
@@ -624,28 +690,33 @@ public class IfwEngine {
         float amp1 = amp(Amp1Level, Amp1Breath, amp1SubMod, ModDestination.Amp1Level, master, loudness, gate);
         float amp2 = amp(Amp2Level, Amp2Breath, amp2SubMod, ModDestination.Amp2Level, master, loudness, gate);
 
-        float out = exciter.process(toneControl.process(amp1In * amp1 + amp2In * amp2));
-        float level = knob(MasterLevel) / 10;
-        return out * level * level;
+        if (noteHeld || gate > 1e-4f || !allEnvelopesIdle()) {
+            tailRemaining = tailSamples;
+        } else if (tailRemaining > 0) {
+            tailRemaining--;
+        }
+
+        return exciter.process(toneControl.process(amp1In * amp1 + amp2In * amp2));
     }
 
     /** Follows the knobs, the breath and the matrix with everything that costs a transcendental. */
     private void updateFilters(float pitch, float breath, float gate) {
         filter1.set(filter1Type, cutoff(Filter1Frequency, Filter1KeyTrack, Filter1Breath, filter1SubMod,
                         filter1Type, ModDestination.Filter1Frequency, pitch, breath, gate),
-                knob(Filter1Resonance) + mod[ModDestination.Filter1Resonance.ordinal()]);
+                knob(Filter1Resonance) + mod[ModDestination.Filter1Resonance.ordinal()] * 10);
         filter2.set(filter2Type, cutoff(Filter2Frequency, Filter2KeyTrack, Filter2Breath, filter2SubMod,
                         filter2Type, ModDestination.Filter2Frequency, pitch, breath, gate),
-                knob(Filter2Resonance) + mod[ModDestination.Filter2Resonance.ordinal()]);
+                knob(Filter2Resonance) + mod[ModDestination.Filter2Resonance.ordinal()] * 10);
         filter3.set(filter3Enabled, knob(Filter3Stage),
-                knob(Filter3Frequency) + mod[ModDestination.Filter3Frequency.ordinal()],
-                knob(Filter3Resonance) + mod[ModDestination.Filter3Resonance.ordinal()],
-                knob(Filter3Mix) + mod[ModDestination.Filter3Mix.ordinal()]);
-        exciter.set(knob(ExciterFrequency) + mod[ModDestination.ExciterFrequency.ordinal()],
-                knob(ExciterMix) + mod[ModDestination.ExciterMix.ordinal()]);
-        float delay = mod[ModDestination.EnhancerDelay.ordinal()];
+                knob(Filter3Frequency) + mod[ModDestination.Filter3Frequency.ordinal()] * 10,
+                knob(Filter3Resonance) + mod[ModDestination.Filter3Resonance.ordinal()] * 10,
+                knob(Filter3Mix) + mod[ModDestination.Filter3Mix.ordinal()] * 10);
+        exciter.set(knob(ExciterFrequency) + mod[ModDestination.ExciterFrequency.ordinal()] * 10,
+                knob(ExciterMix) + mod[ModDestination.ExciterMix.ordinal()] * 10);
+        // EnhancerDelay modulation is in seconds (scale 0.05 = 50 ms), while the knobs are in ms
+        float delay = mod[ModDestination.EnhancerDelay.ordinal()] * 1000;
         enhancer.set(knob(EnhancerDelayL) + delay, knob(EnhancerDelayR) + delay,
-                knob(EnhancerMix) + mod[ModDestination.EnhancerMix.ordinal()]);
+                knob(EnhancerMix) + mod[ModDestination.EnhancerMix.ordinal()] * 10);
     }
 
     /**
@@ -664,7 +735,8 @@ public class IfwEngine {
     }
 
     /** Runs the eight modulation slots and leaves the totals in {@link #mod}. */
-    private void modulate(float breath, float bend, float gate) {
+    private void modulate(float breath, float bend, float gate,
+                          float basePitch, float smoothPortamento, float smoothVelocity) {
         Arrays.fill(mod, 0);
         for (int i = 0; i < 8; i++) {
             ModDestination destination = modDestination[i];
@@ -675,21 +747,23 @@ public class IfwEngine {
             if (depth == 0) {
                 continue;
             }
-            float a = source(modSource1[i], breath, bend, gate);
-            float b = modSource2[i] == ModSource.None ? 1 : source(modSource2[i], breath, bend, gate);
+            float a = source(modSource1[i], breath, bend, gate, basePitch, smoothPortamento, smoothVelocity);
+            float b = modSource2[i] == ModSource.None ? 1
+                    : source(modSource2[i], breath, bend, gate, basePitch, smoothPortamento, smoothVelocity);
             mod[destination.ordinal()] += a * b * destination.scale() * depth;
         }
     }
 
     /** the value of one modulation source, after its own scale and offset */
-    private float source(ModSource source, float breath, float bend, float gate) {
+    private float source(ModSource source, float breath, float bend, float gate,
+                         float basePitch, float smoothPortamento, float smoothVelocity) {
         float raw = switch (source) {
             case None -> 0;
             case Breath, BreathBipoler -> breath;
             case PitchBend -> bend;
-            case Glide -> Math.max(0, portamentoTime);
-            case Note, NoteBipolar -> note;
-            case Velocity, VelocityBipoler -> velocity / 127f;
+            case Glide -> smoothPortamento;
+            case Note, NoteBipolar -> basePitch;
+            case Velocity, VelocityBipoler -> smoothVelocity;
             case Gate -> gate;
             case Eg1, Eg1Bipoler -> egLevels[0];
             case Eg2, Eg2Bipoler -> egLevels[1];
@@ -712,9 +786,8 @@ public class IfwEngine {
             case "Saw" -> oscillator.saw();
             case "Tri" -> oscillator.wave();
             case "Pwm", "Noise" -> oscillator.pulse();
-            // the whole oscillator, as its own level knobs mix it
-            default -> (knob(OSC[i][SAW]) * oscillator.saw() + knob(OSC[i][TRI]) * oscillator.wave()
-                    + knob(OSC[i][THIRD]) * oscillator.pulse()) / 10;
+            // the whole oscillator, as its own level knobs (and modulation) mix it
+            default -> oscillator.mixed();
         };
     }
 
@@ -737,12 +810,19 @@ public class IfwEngine {
         return eg < 0 ? gate : egLevels[eg];
     }
 
-    /** an amp, whose BREATH knob says how much of its level the breath controller owns */
+    /**
+     * an amp, whose BREATH knob says how much of its level the breath controller owns.
+     * <p>
+     * in IFW's own parameter table (slots 52..55), {@code Amp*Breath} is wired to the panel's
+     * red {@code LEVEL} knob (outer multiplier) and {@code Amp*Level} is wired to the yellow
+     * {@code BREATH} knob (inner breath depth), so a tone with {@code Amp1Level = 0} still
+     * sounds when the modulation matrix drives {@code AMP 1 Level}.
+     */
     private float amp(IfwParameter levelKnob, IfwParameter breathKnob, BreathSubMod subMod,
                       ModDestination destination, float master, float breath, float gate) {
-        float depth = knob(breathKnob) / 10;
+        float depth = knob(levelKnob) / 10;
         float value = breath * subMod(subMod, gate) * depth + mod[destination.ordinal()] + master;
-        return clamp(value * knob(levelKnob) / 10, 0, 1);
+        return clamp(value * knob(breathKnob) / 10, 0, 1);
     }
 
     /** an oscillator slot level, 0 .. 1, after whatever the matrix adds to it */
@@ -751,13 +831,13 @@ public class IfwEngine {
     }
 
     /** Steps the glide one sample and returns where the pitch stands. */
-    private float glide() {
+    private float glide(float smoothPortamento) {
         if (glideCurrent == glideTarget) {
             return glideTarget;
         }
         float distance = glideTarget - glideCurrent;
         // the distance is the one the glide set out to cover, so that it holds a steady speed
-        float step = rate() * (glideMode == GlideMode.Rate ? 12 : glideDistance);
+        float step = rate(smoothPortamento) * (glideMode == GlideMode.Rate ? 12 : glideDistance);
         if (Math.abs(distance) <= step) {
             glideCurrent = glideTarget;
         } else {
@@ -772,20 +852,20 @@ public class IfwEngine {
      * the knob is a square the wrong way round, so that the whole of the useful range sits at
      * the bottom of it: turned up it takes longer, and turned all the way down it is off.
      */
-    private float rate() {
-        float x = speedKnob() / 10;
+    private float rate(float smoothPortamento) {
+        float x = speedKnob(smoothPortamento) / 10;
         return x <= 0 ? 1 : (float) (2 / 3d / (x * x * sampleRate));
     }
 
     /** whether the program and the controller together ask for a glide */
-    private boolean glides() {
-        return (!glideMidiEnabled || portamento) && speedKnob() > 0;
+    private boolean glides(float smoothPortamento) {
+        return (!glideMidiEnabled || portamento) && speedKnob(smoothPortamento) > 0;
     }
 
     /** the glide speed knob, which MIDI CC 5 can only make slower */
-    private float speedKnob() {
+    private float speedKnob(float smoothPortamento) {
         return glideMidiEnabled && portamentoTime >= 0
-                ? Math.max(portamentoTime * 10, knob(GlideSpeed))
+                ? Math.max(smoothPortamento * 10, knob(GlideSpeed))
                 : knob(GlideSpeed);
     }
 
