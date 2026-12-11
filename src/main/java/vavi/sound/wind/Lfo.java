@@ -74,7 +74,7 @@ public class Lfo {
 
     /** the speed knob 0 .. 10 in cycles per second, a hundredth of a hertz up to a hundred */
     public static float hertz(float knob) {
-        float x = Math.max(0, Math.min(10, knob)) * 10;
+        float x = Math.clamp(knob, 0, 10) * 10;
         return x * x * .01f;
     }
 }

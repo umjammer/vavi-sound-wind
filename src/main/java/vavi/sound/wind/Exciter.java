@@ -58,13 +58,6 @@ public class Exciter {
 
     /** */
     public float process(float in) {
-        if (mix == 0) {
-            history[cursor] = in;
-            difference[cursor] = 0;
-            cursor = cursor + 1 & SIZE - 1;
-            return in;
-        }
-
         float position = cursor - delay;
         while (position < 0) {
             position += SIZE;

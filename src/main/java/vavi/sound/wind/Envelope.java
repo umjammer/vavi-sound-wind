@@ -70,10 +70,10 @@ public class Envelope {
 
     /**
      * @param retrigger whether to start the attack from zero rather than from where the
-     *                  envelope stands
+     *                  envelope stands (IFW always ramps from the current level to avoid clicks)
      */
     public void gateOn(boolean retrigger) {
-        from = retrigger ? 0 : level;
+        from = level;
         stage = Stage.Attack;
         phase = 1;
     }
@@ -122,10 +122,10 @@ public class Envelope {
             case Decay, Sustain -> sustain;
             case Release, Idle -> 0;
         };
+        phase = Math.max(0, phase - RUNS[i] / (seconds(i, rate) * sampleRate));
         float shaped = phase + CURVE[i] * (phase * phase * phase * phase - phase);
         level = to + (from - to) * shaped;
 
-        phase -= RUNS[i] / (seconds(i, rate) * sampleRate);
         if (phase <= 0) {
             phase = 1;
             from = to;
@@ -142,7 +142,7 @@ public class Envelope {
             case 3 -> release;
             default -> 0;
         };
-        float x = Math.max(0, Math.min(10, (knob - rate) * 10));
+        float x = Math.clamp((knob - rate) * 10, 0, 10);
         return stage == 0 ? attackSeconds(x) : decaySeconds(x);
     }
 

@@ -285,6 +285,20 @@ class WindSynthesizerTest {
         synthesizer.close();
     }
 
+    @Test
+    void fourteenBitBreathControllerCombinesCc2AndCc34() throws Exception {
+        WindSynthesizer synthesizer = new WindSynthesizer();
+        Receiver receiver = synthesizer.getReceiver();
+
+        receiver.send(new ShortMessage(ShortMessage.CONTROL_CHANGE, 0, IfwEngine.BREATH_CONTROLLER, 64), -1);
+        receiver.send(new ShortMessage(ShortMessage.CONTROL_CHANGE, 0, IfwEngine.BREATH_CONTROLLER_LSB, 32), -1);
+        assertEquals(64, synthesizer.getChannels()[0].getController(IfwEngine.BREATH_CONTROLLER));
+        assertEquals(32, synthesizer.getChannels()[0].getController(IfwEngine.BREATH_CONTROLLER_LSB));
+
+        synthesizer.getChannels()[0].resetAllControllers();
+        synthesizer.close();
+    }
+
     /**
      * Plays a phrase the way a wind controller would, with breath rather than velocity.
      * <p>

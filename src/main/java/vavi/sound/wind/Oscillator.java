@@ -45,11 +45,18 @@ public class Oscillator {
     /** the last output of each slot, -1 .. 1 */
     private float saw, wave, pulse;
 
+    /** the mixed output of all slots, read by the {@code OSC n} modulation sources */
+    private float mixed;
+
+    /** whether the cycle wrapped on the last sample, and how far past the wrap it stands */
+    private boolean wrapped;
+    private float overshoot;
+
     /** the running sample and hold of the noise slot, and how far it has run */
     private float noise, noisePhase;
 
     /** the two words of the plug-in's own noise generator */
-    private int random0 = 0xefcdab89, random1 = 0xefcdab89;
+    private int random0 = 0xefcdab89, random1 = 0;
 
     /** */
     public Oscillator(boolean noiseSlot) {
@@ -59,7 +66,12 @@ public class Oscillator {
     /** */
     public void reset() {
         phase = 0;
-        saw = wave = pulse = 0;
+        saw = wave = pulse = mixed = 0;
+        wrapped = false;
+        overshoot = 0;
+        noise = noisePhase = 0;
+        random0 = 0xefcdab89;
+        random1 = 0;
     }
 
     /** the sawtooth slot, -1 .. 1 */
@@ -82,9 +94,40 @@ public class Oscillator {
         return phase;
     }
 
+    /** the mixed output of all slots, with modulated levels */
+    public float mixed() {
+        return mixed;
+    }
+
+    /** records the mixed output of all slots for the modulation matrix */
+    public void setMixed(float mixed) {
+        this.mixed = mixed;
+    }
+
+    /** whether the oscillator wrapped on the last sample */
+    public boolean wrapped() {
+        return wrapped;
+    }
+
+    /** fractional samples elapsed since the cycle wrapped, 0 .. 1 */
+    public float overshoot() {
+        return overshoot;
+    }
+
     /** Puts the cycle back to where a synchronised oscillator starts it. */
     public void sync(float phase) {
         this.phase = phase;
+    }
+
+    /** Puts the cycle back to a sub-sample accurate position after a sync master wrapped. */
+    public void sync(float increment, float masterOvershoot) {
+        float p = increment * masterOvershoot;
+        if (p >= 1) {
+            p -= (int) p;
+        }
+        this.phase = p;
+        this.wrapped = true;
+        this.overshoot = masterOvershoot;
     }
 
     /**
@@ -124,7 +167,11 @@ public class Oscillator {
         phase += increment;
         if (phase >= 1) {
             phase -= (int) phase;
+            wrapped = true;
+        } else {
+            wrapped = false;
         }
+        overshoot = increment > 0 ? phase / increment : 0;
     }
 
     /** */
